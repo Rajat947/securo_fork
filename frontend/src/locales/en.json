@@ -4791,7 +4791,12 @@
       "weekly": "4 weeks",
       "monthly": "4 months",
       "total": "Period total",
-      "expense": "Expenses"
+      "expense": "Expenses",
+      "average": "Average",
+      "perDay": "day",
+      "perWeek": "week",
+      "perMonth": "month",
+      "summary": "Avg {{avg}} / {{unit}} · Highest: {{peakLabel}} ({{peakAmount}})"
     },
     "monthResult": {
       "title": "Month result",

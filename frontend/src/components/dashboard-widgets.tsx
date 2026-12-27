@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ArrowRight, Flag, RefreshCw, SendHorizontal, Sparkles } from 'lucide-react'
 
 import { accounts as accountsApi, budgets, dashboard, invoiceSchedules, invoices as invoicesApi, transactions as transactionsApi } from '@/lib/api'
@@ -374,72 +374,167 @@ export function ExpenseTrendWidget({ scope }: { scope: DashboardScope }) {
   }, [range.buckets, query.data])
 
   const grandTotal = data.reduce((sum, b) => sum + b.total, 0)
+  const average = data.length > 0 ? grandTotal / data.length : 0
+  const peak = data.reduce<TrendBucket | null>((best, b) => (!best || b.total > best.total ? b : best), null)
   const money = (value: number) => mask(formatCurrency(value, scope.currency, locale))
   const compactAxis = (value: number) =>
     mask(
       new Intl.NumberFormat(locale, {
+        style: 'currency',
+        currency: scope.currency,
         notation: 'compact',
         maximumFractionDigits: 1,
       }).format(value),
     )
 
+  const rangeSubtitle = useMemo(() => {
+    const first = range.buckets[0]
+    const last = range.buckets[range.buckets.length - 1]
+    const fmt = new Intl.DateTimeFormat(dateLocale, { day: '2-digit', month: '2-digit', year: 'numeric' })
+    const start = new Date(`${first.from}T00:00:00`)
+    const end = new Date(`${last.to}T00:00:00`)
+    return `${fmt.format(start)} → ${fmt.format(end)}`
+  }, [range.buckets, dateLocale])
+
+  const unitKey = period === 'daily' ? 'perDay' : period === 'weekly' ? 'perWeek' : 'perMonth'
+
   return (
-    <WidgetCard
-      title={t('widgets.expenseTrend.title')}
-      action={
-        <Select value={period} onValueChange={(v) => setPeriod(v as TrendPeriod)}>
-          <SelectTrigger className="h-7 w-[112px] text-xs" aria-label={t('widgets.expenseTrend.title')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="daily">{t('widgets.expenseTrend.daily')}</SelectItem>
-            <SelectItem value="weekly">{t('widgets.expenseTrend.weekly')}</SelectItem>
-            <SelectItem value="monthly">{t('widgets.expenseTrend.monthly')}</SelectItem>
-          </SelectContent>
-        </Select>
-      }
-    >
-      <p className="mb-3 text-xs text-muted-foreground">
-        {t('widgets.expenseTrend.total')}: <span className="font-semibold tabular-nums text-foreground">{money(grandTotal)}</span>
-      </p>
+    <div className="@container flex flex-col rounded-xl border border-border bg-card shadow-sm px-5 py-4">
+      {/* Header matching Balance Evolution */}
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h3 className="text-base font-bold tracking-tight text-foreground">{t('widgets.expenseTrend.title')}</h3>
+            <Select value={period} onValueChange={(v) => setPeriod(v as TrendPeriod)}>
+              <SelectTrigger
+                className="h-7 w-[108px] rounded-lg border-border bg-muted/40 text-xs font-medium text-foreground hover:bg-muted/70"
+                aria-label={t('widgets.expenseTrend.title')}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="daily">{t('widgets.expenseTrend.daily')}</SelectItem>
+                <SelectItem value="weekly">{t('widgets.expenseTrend.weekly')}</SelectItem>
+                <SelectItem value="monthly">{t('widgets.expenseTrend.monthly')}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <p className="mt-1 text-xs tabular-nums text-muted-foreground">{rangeSubtitle}</p>
+        </div>
+
+        <div className="text-end">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            {t('widgets.expenseTrend.total')}
+          </p>
+          <p className="mt-0.5 text-lg font-bold tabular-nums text-[var(--chart-expense)]">
+            {query.isLoading ? '—' : money(grandTotal)}
+          </p>
+        </div>
+      </div>
+
+      {/* Legend */}
+      <div className="mb-3 flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="h-2 w-2 rounded-sm bg-[var(--chart-expense)]" />
+          {t('widgets.expenseTrend.expense')}
+        </span>
+        {grandTotal > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-0.5 w-3 border-t border-dashed border-muted-foreground/70" />
+            {t('widgets.expenseTrend.average')} ({money(average)})
+          </span>
+        )}
+      </div>
+
       {query.isLoading ? (
-        <Skeleton className="h-48 w-full" />
+        <Skeleton className="h-52 w-full" />
       ) : query.isError ? (
         <Failed onRetry={() => void query.refetch()} />
       ) : grandTotal <= 0 ? (
         <Empty>{t('dashboard.noData')}</Empty>
       ) : (
-        <div className="h-52 w-full min-w-0">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
-              <XAxis
-                dataKey="label"
-                tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <YAxis
-                tickFormatter={compactAxis}
-                tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
-                axisLine={false}
-                tickLine={false}
-                width={44}
-              />
-              <Tooltip
-                cursor={{ fill: 'var(--muted)', opacity: 0.4 }}
-                labelFormatter={(_label, payload) => {
-                  const row = payload?.[0]?.payload as TrendBucket | undefined
-                  return row?.tooltipLabel ?? String(_label ?? '')
-                }}
-                formatter={(value: unknown) => [money(Number(value ?? 0)), t('widgets.expenseTrend.expense')]}
-              />
-              <Bar dataKey="total" fill="var(--chart-expense, var(--primary))" radius={[4, 4, 0, 0]} maxBarSize={44} isAnimationActive={false} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+        <>
+          <div className="h-52 w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="expenseTrendBarFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--chart-expense)" stopOpacity={0.95} />
+                    <stop offset="100%" stopColor="var(--chart-expense)" stopOpacity={0.45} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" strokeOpacity={0.6} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <YAxis
+                  tickFormatter={compactAxis}
+                  tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                  axisLine={false}
+                  tickLine={false}
+                  width={56}
+                />
+                {average > 0 && (
+                  <ReferenceLine
+                    y={average}
+                    stroke="var(--muted-foreground)"
+                    strokeDasharray="4 4"
+                    strokeOpacity={0.65}
+                  />
+                )}
+                <Tooltip
+                  cursor={{ fill: 'var(--muted)', fillOpacity: 0.28, stroke: 'none', radius: 6 }}
+                  contentStyle={{
+                    background: 'var(--card)',
+                    color: 'var(--foreground)',
+                    border: '1px solid var(--border)',
+                    borderRadius: '0.75rem',
+                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.28)',
+                    padding: '0.625rem 0.875rem',
+                    fontSize: '0.8125rem',
+                  }}
+                  labelStyle={{
+                    color: 'var(--foreground)',
+                    fontWeight: 600,
+                    marginBottom: '0.25rem',
+                  }}
+                  itemStyle={{
+                    color: 'var(--chart-expense)',
+                    padding: 0,
+                  }}
+                  labelFormatter={(_label, payload) => {
+                    const row = payload?.[0]?.payload as TrendBucket | undefined
+                    return row?.tooltipLabel ?? String(_label ?? '')
+                  }}
+                  formatter={(value: unknown) => [money(Number(value ?? 0)), t('widgets.expenseTrend.expense')]}
+                />
+                <Bar
+                  dataKey="total"
+                  fill="url(#expenseTrendBarFill)"
+                  radius={[6, 6, 0, 0]}
+                  maxBarSize={42}
+                  isAnimationActive={false}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+
+          {peak && peak.total > 0 && (
+            <p className="mt-3 text-xs text-muted-foreground tabular-nums">
+              {t('widgets.expenseTrend.summary', {
+                avg: money(average),
+                unit: t(`widgets.expenseTrend.${unitKey}`),
+                peakLabel: peak.tooltipLabel,
+                peakAmount: money(peak.total),
+              })}
+            </p>
+          )}
+        </>
       )}
-    </WidgetCard>
+    </div>
   )
 }
 
