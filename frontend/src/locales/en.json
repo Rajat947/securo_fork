@@ -4784,6 +4784,15 @@
       "hint": "Where the month's money went, by category.",
       "total": "Total spent"
     },
+    "expenseTrend": {
+      "title": "Expense trend",
+      "hint": "Overall expenses for the last 10 days, 4 weeks, or 4 months.",
+      "daily": "10 days",
+      "weekly": "4 weeks",
+      "monthly": "4 months",
+      "total": "Period total",
+      "expense": "Expenses"
+    },
     "monthResult": {
       "title": "Month result",
       "hint": "Income minus spending this month, compared with last month.",

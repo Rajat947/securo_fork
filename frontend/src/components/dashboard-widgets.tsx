@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { Cell, Pie, PieChart, ResponsiveContainer } from 'recharts'
+import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { ArrowRight, Flag, RefreshCw, SendHorizontal, Sparkles } from 'lucide-react'
 
 import { accounts as accountsApi, budgets, dashboard, invoiceSchedules, invoices as invoicesApi, transactions as transactionsApi } from '@/lib/api'
@@ -19,6 +19,7 @@ import { AccountIcon } from '@/components/account-icon'
 import { CategoryIcon } from '@/components/category-icon'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { ReportView } from '@/components/reports/ReportView'
 import { usePluginView } from '@/hooks/use-plugin-view'
@@ -241,6 +242,201 @@ export function SpendingDistributionWidget({ scope }: { scope: DashboardScope })
               </li>
             ))}
           </ul>
+        </div>
+      )}
+    </WidgetCard>
+  )
+}
+
+type TrendPeriod = 'daily' | 'weekly' | 'monthly'
+
+function formatIsoLocal(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+interface TrendBucket {
+  key: string
+  label: string
+  tooltipLabel: string
+  from: string
+  to: string
+  total: number
+}
+
+function buildTrendBuckets(period: TrendPeriod, dateLocale: string): { from: string; to: string; buckets: TrendBucket[] } {
+  const now = new Date()
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  const buckets: TrendBucket[] = []
+
+  if (period === 'daily') {
+    const shortFmt = new Intl.DateTimeFormat(dateLocale, { month: 'short', day: 'numeric' })
+    const fullFmt = new Intl.DateTimeFormat(dateLocale, { weekday: 'short', month: 'short', day: 'numeric' })
+    for (let i = 9; i >= 0; i--) {
+      const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i)
+      const iso = formatIsoLocal(d)
+      buckets.push({
+        key: iso,
+        label: shortFmt.format(d),
+        tooltipLabel: fullFmt.format(d),
+        from: iso,
+        to: iso,
+        total: 0,
+      })
+    }
+  } else if (period === 'weekly') {
+    const day = today.getDay()
+    const diffToMonday = day === 0 ? -6 : 1 - day
+    const thisMonday = new Date(today.getFullYear(), today.getMonth(), today.getDate() + diffToMonday)
+    const fmt = new Intl.DateTimeFormat(dateLocale, { month: 'short', day: 'numeric' })
+    for (let i = 3; i >= 0; i--) {
+      const start = new Date(thisMonday.getFullYear(), thisMonday.getMonth(), thisMonday.getDate() - i * 7)
+      const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6)
+      const from = formatIsoLocal(start)
+      const to = formatIsoLocal(end)
+      buckets.push({
+        key: from,
+        label: fmt.format(start),
+        tooltipLabel: `${fmt.format(start)} – ${fmt.format(end)}`,
+        from,
+        to,
+        total: 0,
+      })
+    }
+  } else {
+    const shortFmt = new Intl.DateTimeFormat(dateLocale, { month: 'short' })
+    const fullFmt = new Intl.DateTimeFormat(dateLocale, { month: 'long', year: 'numeric' })
+    for (let i = 3; i >= 0; i--) {
+      const start = new Date(today.getFullYear(), today.getMonth() - i, 1)
+      const end = new Date(start.getFullYear(), start.getMonth() + 1, 0)
+      const from = formatIsoLocal(start)
+      const to = formatIsoLocal(end)
+      buckets.push({
+        key: `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, '0')}`,
+        label: shortFmt.format(start),
+        tooltipLabel: fullFmt.format(start),
+        from,
+        to,
+        total: 0,
+      })
+    }
+  }
+
+  return { from: buckets[0].from, to: buckets[buckets.length - 1].to, buckets }
+}
+
+/** Bar graph of total expenses over the last 10 days, 4 weeks (Mon–Sun), or 4 months. */
+export function ExpenseTrendWidget({ scope }: { scope: DashboardScope }) {
+  const { t } = useTranslation()
+  const locale = useDisplayLocale()
+  const dateLocale = useDateLocale()
+  const { mask } = usePrivacyMode()
+  const [period, setPeriod] = useState<TrendPeriod>('daily')
+  const accountIds = scope.activeAccountIds ?? undefined
+  const range = useMemo(() => buildTrendBuckets(period, dateLocale), [period, dateLocale])
+
+  const query = useQuery({
+    queryKey: ['dashboard', 'expense-trend', period, range.from, range.to, scope.activeAccountIds],
+    queryFn: async (): Promise<Transaction[]> => {
+      const all: Transaction[] = []
+      let page = 1
+      const limit = 500
+      while (page <= 10) {
+        const res = await transactionsApi.list({
+          type: 'debit',
+          from: range.from,
+          to: range.to,
+          account_ids: accountIds,
+          exclude_ignored: true,
+          exclude_transfers: true,
+          user_pnl_only: true,
+          limit,
+          page,
+        })
+        all.push(...res.items)
+        if (all.length >= res.total || res.items.length < limit) break
+        page += 1
+      }
+      return all
+    },
+    enabled: !scope.noAccounts,
+  })
+
+  const data = useMemo(() => {
+    const buckets = range.buckets.map((b) => ({ ...b, total: 0 }))
+    for (const tx of query.data ?? []) {
+      const dateStr = (tx.reporting_date ?? tx.date).slice(0, 10)
+      const amt = Math.abs(Number(tx.amount_primary ?? tx.amount ?? 0))
+      if (amt <= 0) continue
+      const bucket = buckets.find((b) => dateStr >= b.from && dateStr <= b.to)
+      if (bucket) bucket.total += amt
+    }
+    return buckets
+  }, [range.buckets, query.data])
+
+  const grandTotal = data.reduce((sum, b) => sum + b.total, 0)
+  const money = (value: number) => mask(formatCurrency(value, scope.currency, locale))
+  const compactAxis = (value: number) =>
+    mask(
+      new Intl.NumberFormat(locale, {
+        notation: 'compact',
+        maximumFractionDigits: 1,
+      }).format(value),
+    )
+
+  return (
+    <WidgetCard
+      title={t('widgets.expenseTrend.title')}
+      action={
+        <Select value={period} onValueChange={(v) => setPeriod(v as TrendPeriod)}>
+          <SelectTrigger className="h-7 w-[112px] text-xs" aria-label={t('widgets.expenseTrend.title')}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="daily">{t('widgets.expenseTrend.daily')}</SelectItem>
+            <SelectItem value="weekly">{t('widgets.expenseTrend.weekly')}</SelectItem>
+            <SelectItem value="monthly">{t('widgets.expenseTrend.monthly')}</SelectItem>
+          </SelectContent>
+        </Select>
+      }
+    >
+      <p className="mb-3 text-xs text-muted-foreground">
+        {t('widgets.expenseTrend.total')}: <span className="font-semibold tabular-nums text-foreground">{money(grandTotal)}</span>
+      </p>
+      {query.isLoading ? (
+        <Skeleton className="h-48 w-full" />
+      ) : query.isError ? (
+        <Failed onRetry={() => void query.refetch()} />
+      ) : grandTotal <= 0 ? (
+        <Empty>{t('dashboard.noData')}</Empty>
+      ) : (
+        <div className="h-52 w-full min-w-0">
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border)" />
+              <XAxis
+                dataKey="label"
+                tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                axisLine={false}
+                tickLine={false}
+              />
+              <YAxis
+                tickFormatter={compactAxis}
+                tick={{ fontSize: 11, fill: 'var(--muted-foreground)' }}
+                axisLine={false}
+                tickLine={false}
+                width={44}
+              />
+              <Tooltip
+                cursor={{ fill: 'var(--muted)', opacity: 0.4 }}
+                labelFormatter={(_label, payload) => {
+                  const row = payload?.[0]?.payload as TrendBucket | undefined
+                  return row?.tooltipLabel ?? String(_label ?? '')
+                }}
+                formatter={(value: unknown) => [money(Number(value ?? 0)), t('widgets.expenseTrend.expense')]}
+              />
+              <Bar dataKey="total" fill="var(--chart-expense, var(--primary))" radius={[4, 4, 0, 0]} maxBarSize={44} isAnimationActive={false} />
+            </BarChart>
+          </ResponsiveContainer>
         </div>
       )}
     </WidgetCard>

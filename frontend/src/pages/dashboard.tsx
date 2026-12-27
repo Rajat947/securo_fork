@@ -80,6 +80,7 @@ import {
   MonthResultWidget,
   RecurringRevenueWidget,
   SpendingDistributionWidget,
+  ExpenseTrendWidget,
   SpendingPaceWidget,
   UpcomingWidget,
   type DashboardScope,
@@ -943,6 +944,7 @@ export default function DashboardPage() {
   const widgetContent: Record<string, ReactNode> = {
     'spending-pace': <SpendingPaceWidget scope={widgetScope} />,
     'spending-distribution': <SpendingDistributionWidget scope={widgetScope} />,
+    'expense-trend': <ExpenseTrendWidget scope={widgetScope} />,
     'month-result': <MonthResultWidget scope={widgetScope} />,
     upcoming: <UpcomingWidget scope={widgetScope} />,
     flagged: <FlaggedWidget scope={widgetScope} onOpen={(tx) => { setEditingTx(tx); setDialogOpen(true) }} />,
